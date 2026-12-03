@@ -74,7 +74,8 @@ ANTERIOR_SIDE = "left"    # image side that is anterior (TO CONFIRM with Dieter)
 AP_CONE_DEG = 45          # within this angle of the A-P axis -> front->back / back->front
 LARGE_SQUARES = 4         # reporting only: "large" waves cover >= this many squares
 MCH_FLAG_OVERLAP = 0.3    # mch_overlap above this -> possible hemodynamic bleed-through
-MCH_MIN_COVER = 0.5       # a square counts as covered by mCherry if >= this fraction has data
+MCH_MIN_VALID = 0.5       # mCherry squares need >= this fraction of their (JEDI) pixels
+                          # valid in BOTH channels, otherwise they are dropped
 SHUFFLE_SEED = 0
 DEFAULT_FOLDER = "data/EMXJ21_0321"
 DEFAULT_TRIALS = [59, 65, 66, 90]
@@ -105,13 +106,19 @@ WAVE_FIELDS = [  # (name, description) -- order of the CSV columns / struct fiel
     ("amp_dff", "mean band envelope (dF/F units as stored, not normalised)"),
     ("band_power_share_pct", "band power / full-band power in the wave's squares during the wave"),
     ("mch_overlap", "fraction of the wave's (square, frame) cells also active in mCherry (NaN: no mCherry)"),
-    ("mch_coverage", "fraction of the wave's cells where mCherry has data"),
+    ("mch_coverage", "fraction of the wave's cells in mCherry squares (>= 50% pixels valid in both channels)"),
     ("mch_flag", "1 if mch_overlap > MCH_FLAG_OVERLAP (possible bleed-through), 0 if not, NaN if no mCherry"),
 ]
 FIELD_NAMES = [f for f, _ in WAVE_FIELDS]
 
 
 # ----------------------------------------------------------------- grid
+def gradient_valid(pix_valid):
+    """(Y-1, X-1) map: a gradient position is valid if all three pixels it
+    uses (y, x), (y, x+1), (y+1, x) are valid."""
+    return pix_valid[:-1, :-1] & pix_valid[:-1, 1:] & pix_valid[1:, :-1]
+
+
 def make_grid(emask, g=G):
     """Squares of g x g gradient positions on the (Y-1, X-1) gradient grid.
     Returns dict with y0, x0 (0-based pixel origins), valid (rows, cols),
@@ -128,6 +135,21 @@ def make_grid(emask, g=G):
             valid[r, c] = s.sum() >= MIN_IN_MASK * g * g
     return dict(g=g, y0=y0s, x0=x0s, valid=valid, sel=sel,
                 cy=y0s + g / 2, cx=x0s + g / 2)
+
+
+def restrict_grid(grid, pix_valid, min_frac=MCH_MIN_VALID):
+    """Same squares as `grid`, but each square only uses gradient positions
+    whose pixels are all in pix_valid; squares keeping < min_frac of their
+    positions are dropped."""
+    gv = gradient_valid(pix_valid)
+    g = grid["g"]
+    out = dict(grid, valid=grid["valid"].copy(), sel=[row[:] for row in grid["sel"]])
+    for r, y0 in enumerate(grid["y0"]):
+        for c, x0 in enumerate(grid["x0"]):
+            s = grid["sel"][r][c] & gv[y0:y0 + g, x0:x0 + g]
+            out["sel"][r][c] = s
+            out["valid"][r, c] = grid["valid"][r, c] and s.sum() >= min_frac * grid["sel"][r][c].sum()
+    return out
 
 
 def square_mean(arr, grid):
@@ -306,27 +328,17 @@ def wave_params(F, k, ctx, mch=None):
 
 
 # ----------------------------------------------------------------- mCherry
-def load_mcherry_dff(path):
-    """imAdetrended is raw camera units (see check_mcherry.py) -> dF/F as
-    F / F0 - 1 (F0 = each pixel's mean over the trial). Returns (dff with
-    NaN -> 0, bool map of pixels that have data) or (None, None)."""
-    import h5py
-    with h5py.File(path, "r") as f:
-        if wc.CHANNELS["mCherry"] not in f:
-            return None, None
-        raw = np.transpose(f[wc.CHANNELS["mCherry"]][:], (1, 2, 0)).astype(float)
-    has = np.isfinite(raw).all(axis=2)
-    with np.errstate(invalid="ignore", divide="ignore"):
-        dff = raw / np.nanmean(raw, axis=2, keepdims=True) - 1
-    return np.nan_to_num(dff), has
+load_mcherry_dff = wc.load_mcherry_dff     # NaN where invalid, F0 = mean over valid frames
 
 
 # ----------------------------------------------------------------- main pipeline
 def extract(jedi, mask, trial="trial", mch=None, mch_has=None, bands=BANDS,
             remove_shared=REMOVE_SHARED, verbose=True):
     """Run steps 1-5 on arrays. jedi: -dF/F (Y, X, T); mask: the session mask
-    (bool Y x X); mch: optional mCherry dF/F (same shape), mch_has: bool map of
-    pixels where mCherry has data. Returns dict with 'rows' (list of dicts),
+    (bool Y x X); mch: optional mCherry dF/F (same shape, NaN where invalid),
+    mch_has: bool map of pixels where mCherry has data. The mCherry analysis
+    only uses pixels valid in BOTH channels (and inside the mask); mCherry
+    squares with < MCH_MIN_VALID valid positions are dropped. Returns dict with 'rows' (list of dicts),
     'bands' (per-band fields incl. labels), grid, ctx."""
     n = jedi.shape[2]
     keep = keep_frames(n)
@@ -347,12 +359,20 @@ def extract(jedi, mask, trial="trial", mch=None, mch_has=None, bands=BANDS,
                side=square_sides(grid, axis, mid), cy=grid["cy"], cx=grid["cx"],
                full_pow=full_pow, band_pow={}, axis=axis, mid=mid, sym=sym)
 
-    mch_pp = mch_pp_shuf = covered = None
+    mch_pp = mch_pp_shuf = covered = mgrid = mch_mask = None
     if mch is not None:
-        mch_pp = preprocess(mch, mask, remove_shared)
-        mch_pp_shuf = preprocess(shuffle_pixels(mch, mask, seed=SHUFFLE_SEED), mask, remove_shared)
-        cov_frac = square_mean((mch_has & mask)[:, :, None].astype(float), grid)[:, :, 0]
-        covered = np.nan_to_num(cov_frac) >= MCH_MIN_COVER
+        jedi_valid = np.isfinite(jedi).all(axis=2) & (np.nan_to_num(jedi).std(axis=2) > 0)
+        has = mch_has if mch_has is not None else np.isfinite(mch).all(axis=2)
+        mch_mask = mask & has & jedi_valid            # valid in BOTH channels
+        # pixels outside mch_mask get weight 0 in preprocess (mask-normalised
+        # smoothing, shared signal over mch_mask only) and are never sampled
+        # by the mCherry grid, so filling them is only to keep filtfilt happy
+        mch_in = np.where(mch_mask[:, :, None], mch, 0.0)
+        mch_pp = preprocess(mch_in, mch_mask, remove_shared)
+        mch_pp_shuf = preprocess(shuffle_pixels(mch_in, mch_mask, seed=SHUFFLE_SEED),
+                                 mch_mask, remove_shared)
+        mgrid = restrict_grid(grid, mch_mask)
+        covered = mgrid["valid"]
 
     rows, out_bands = [], {}
     for centre, width in bands:
@@ -360,7 +380,7 @@ def extract(jedi, mask, trial="trial", mch=None, mch_has=None, bands=BANDS,
         ctx["band_pow"][centre] = square_mean(F["bp"] ** 2, grid)
         mres = None
         if mch is not None:
-            M = detect_band(mch_pp, mch_pp_shuf, grid, centre, width, keep)
+            M = detect_band(mch_pp, mch_pp_shuf, mgrid, centre, width, keep)
             mres = dict(active=M["active"] & covered[:, :, None], covered=covered, thr=M["thr"])
             F["mch_thr"] = M["thr"]
             F["mch_active_frac"] = float(M["active"][covered].mean()) if covered.any() else np.nan
@@ -376,7 +396,8 @@ def extract(jedi, mask, trial="trial", mch=None, mch_has=None, bands=BANDS,
                   + (f"; mCherry: threshold {F['mch_thr']:.2f}, {100 * F['mch_active_frac']:.1f}% "
                      f"of covered square-frames active (= chance level of mch_overlap)"
                      if mch is not None else ""))
-    return dict(rows=rows, bands=out_bands, grid=grid, ctx=ctx, emask=emask, keep=keep)
+    return dict(rows=rows, bands=out_bands, grid=grid, ctx=ctx, emask=emask, keep=keep,
+                mch_mask=mch_mask, mch_grid_valid=covered)
 
 
 # ----------------------------------------------------------------- saving
@@ -415,6 +436,11 @@ def save_mat(res, path, src_path, mask, window=None):
                   "cols grid_x0(c)+(1:G) (MATLAB 1-based) of the 50x50 image; t = frame",
         FS=float(FS), PIXEL_MM=wc.PIXEL_MM, mask=mask.astype(np.uint8),
         eroded_mask=res["emask"].astype(np.uint8),
+        mch_mask=(res["mch_mask"].astype(np.uint8) if res.get("mch_mask") is not None
+                  else np.zeros((0, 0))),
+        mch_grid_valid=(res["mch_grid_valid"].astype(np.uint8)
+                        if res.get("mch_grid_valid") is not None else np.zeros((0, 0))),
+        mch_min_valid=MCH_MIN_VALID,
         mask_orient=wc.MASK_ORIENT, remove_shared=int(REMOVE_SHARED),
         smooth_sigma=wc.SMOOTH_SIGMA, edge_s=EDGE_S, min_cycles=MIN_CYCLES,
         min_squares=MIN_SQUARES, anterior_side=ANTERIOR_SIDE,

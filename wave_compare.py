@@ -64,7 +64,7 @@ from scipy.signal import hilbert
 
 from detection import erode_mask, shuffle_pixels
 from wave_core import (FS, EDGE_S, EMXJ21_MASK, CHANNELS, MASK_ORIENT,
-                       load_channel, trial_window, session_mask, preprocess,
+                       load_channel, load_mcherry_dff, trial_window, session_mask, preprocess,
                        band_edges, bandpass, highpass, gradients, region_pgd,
                        split_hemispheres, list_files)
 
@@ -236,15 +236,27 @@ def compute(_=None):
         path = files[S["file_idx"]]
         if DEMO:
             raw, mask = make_demo()
+            jmask = mask
         else:
-            raw = load_channel(path, S["channel"])
             # ONE mask per dataset, from JEDI, reused for all trials and mCherry
             if S["ds"] not in S["masks"]:
                 S["masks"][S["ds"]] = session_mask(files, mask_png, verbose=True)
-            mask = S["masks"][S["ds"]]
+            mask = jmask = S["masks"][S["ds"]]
+            if S["channel"] == "mCherry":
+                # F/F0 - 1 with NaN kept; analyse only pixels valid in BOTH channels
+                dff, mvalid = load_mcherry_dff(path)
+                if dff is None:
+                    raise KeyError("no 'imAdetrended' (mCherry) in this file")
+                jv = load_channel(path, "JEDI").std(axis=2) > 0
+                mask = mask & mvalid & jv
+                raw = np.where(mask[:, :, None], dff, 0.0)   # outside mask: weight 0
+            else:
+                raw = load_channel(path, S["channel"])
         emask = erode_mask(mask, 2)
         emask49 = emask[:-1, :-1]
-        h1, h2, axis, mid, names, sym = split_hemispheres(emask)
+        # hemispheres always from the JEDI session mask (same midline for both channels)
+        h1, h2, axis, mid, names, sym = split_hemispheres(erode_mask(jmask, 2))
+        h1, h2 = h1 & emask, h2 & emask
         halves49 = (h1[:-1, :-1], h2[:-1, :-1])
 
         real = preprocess(raw, mask, S["nog"])

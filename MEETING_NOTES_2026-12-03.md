@@ -13,7 +13,7 @@ regressed out; plotted as -dF/F). Directions are in **image** coordinates: 0° =
 | `show_waves.m` | MATLAB replay of a `waves_<trial>.mat` (untested: no MATLAB on this machine) |
 | `wave_core.py` | Shared loading / mask / preprocessing / phase-gradient code, used by all the viewers and the extractor |
 | `wave_compare.py` | (renamed from `wave-compare.py`) Fixed mask orientation; one mask per session from JEDI, also used for mCherry; band-width sliders; **SHARED colour scale** (default; every panel uses the raw signal's limits, so 40 Hz no longer looks inflated); Play speed 1/2/4 frames |
-| `check_mcherry.py` | mCherry sanity check: value range, alignment with JEDI, heartbeat peak |
+| `check_mcherry.py` | mCherry sanity check: value range, heartbeat-band alignment test, NaN footprints, heartbeat peak |
 | `test_wave_extract.py` | Synthetic validation of the extractor |
 | `plot_traces.py`, `flow_gui.py` | No-argument default + `--trial N`; quiver arrows no longer flipped vertically |
 
@@ -110,11 +110,20 @@ Abbreviations: "≥4 sq" = waves covering at least 4 squares (the robust set). B
 - **8 Hz:** wave **#5**, 8.14–9.99 s, **bilateral, 186° (back→front), 64 % of cortex**, 44 % of power. The viewer shows a clean planar front sweeping image-left in both hemispheres at once (`waveview_066_8Hz_f1750.png`). Another back→front wave, #17 (0.78–1.9 s, 180°), is in one hemisphere only.
 - **40 Hz:** 5 large events at **1.16–1.85 s** in both hemispheres. There is a second cluster at 5.5–6.4 s (6 events). Trial 66 has 15 large 40 Hz waves vs 4–6 in the other trials. ⚠ The 1.5 s events sit at the **image-left edge of the mask** in both hemispheres (`waveview_066_40Hz_f300.png`). That is frontal if left is anterior, but it could also be an edge or motion artefact. Their band power share is small (1–2 %).
 
-**mCherry (EMXJ19 trials 2 and 10), `check_mcherry.py` on all 5 trials:**
-- `imAdetrended` is **raw camera units, not dF/F**. Values run 0–4583, per-pixel mean ~1170, per-pixel std ~9 (about 0.8 % fluctuation). The extractor converts it to F/F0 − 1.
-- **Heartbeat: yes.** Every trial has a sharp mCherry peak at **9.4–12.5 Hz**, 13–65× the surrounding 4–20 Hz power. JEDI's maximum in 8–13 Hz falls at 8.2–10.9 Hz.
-- ⚠ **Alignment is not established.** mCherry only has data in a 36×41 rectangle (rows 14–49, cols 0–40; 41 % NaN). Its signal map overlaps JEDI's at IoU 0.20–0.36 **in every orientation** (as stored: 0.28–0.35), so no rotation or flip fixes it. mCherry may be cropped, registered differently, or binned differently.
-- **mch_overlap:** median **0.00** in every band. Chance levels (the fraction of mCherry square-frames that are active) are 8 Hz 13–15 %, 15 Hz 7–8 %, 40 Hz 1 %. Flagged waves (overlap > 0.3) at 8 Hz: trial 2: 5 of 46, trial 10: 12 of 43. Given the alignment problem, treat mch_flag as provisional.
+**mCherry (EMXJ19, all 5 trials; `check_mcherry.py`, `wave_extract.py`):**
+- **Alignment:** Dieter confirmed that `imAdetrended` and `datBRLSreg` are aligned and stored in the same format. The earlier "misaligned" result was wrong: it compared std maps, which differ between a voltage signal and a blood-flow signal even when the pixels match.
+- **Our heartbeat test can't confirm alignment either way.** We band-passed both channels at the mCherry heartbeat (peak ± 1.5 Hz) and computed the per-pixel |r| for 7 transforms × 121 shifts. Scores are 0.12–0.18 for every candidate, against a chance level of 0.09–0.10 (mCherry shifted in time), with no sharp peak. "As stored, shift 0" ranks 103rd–678th of 847, and the best candidate is a different transform or an edge shift in all 5 trials. After removing the shared heartbeat, all scores sit at chance. The heartbeat in JEDI has no local spatial structure (the hemodynamic regression removed it), so this signal can't localise pixels. The alignment therefore rests on Dieter's confirmation.
+- **NaN footprint:** in every trial, `imAdetrended` is NaN in exactly 1024 px: rows 0–13 and columns 41–49. mCherry is a NaN-padded 36×41 rectangle (rows 14–49, cols 0–40), with no partly-NaN pixels and 2–28 all-zero pixels. `datBRLSreg` is NaN in a different place: a 235–246 px strip along the image-left edge plus parts of the top and bottom rows, with no zeros. Only 65–90 px are NaN in both. Of the 1354 JEDI session-mask pixels, 1048 have data in both channels and 306 have no mCherry. Figures: `results/mcherry/check_mcherry_<trial>_footprint.png`.
+- **Values:** `imAdetrended` is raw camera units (0–4583, per-pixel mean ~1170, std ~9, about 0.8 % fluctuation). It is converted to F/F0 − 1, with F0 = each pixel's mean over its valid frames.
+- **Heartbeat:** every trial has a sharp mCherry peak at **8.2–12.1 Hz** (8–14 Hz search), 11–48× the surrounding 4–20 Hz power.
+- **NaN-safe analysis (new):** the mCherry wave detection now only uses pixels valid in both channels, NaNs are never set to zero, and squares with < 50 % valid pixels are dropped (81 % of wave cells are covered).
+- **Updated mch_flag** (overlap > 0.3), all 5 EMXJ19 trials:
+  - 8 Hz: **37 of 230 waves (17 %)**; large waves 15 of 90.
+  - 15 Hz: 19 of 328 (6 %).
+  - 40 Hz: 4 of 301 (1 %); large waves 0 of 30.
+  - Per trial at 8 Hz: 002 4/46, 010 16/43, 013 8/42, 015 8/47, 022 1/52.
+  - Median overlap is 0.00 in every band, below chance (8 Hz 5–18 %, 15 Hz 3–8 %, 40 Hz 1–1.5 %).
+  - So most JEDI waves are not mirrored in mCherry; the flagged 8 Hz waves (mostly trial 010) are the ones to check for heartbeat bleed-through.
 
 ## 5. Screenshots to show (`results/screens/`)
 
@@ -123,7 +132,7 @@ Abbreviations: "≥4 sq" = waves covering at least 4 squares (the robust set). B
 3. `waveview_059_8Hz_f1250.png`, `waveview_090_8Hz_f1000.png`: full activity vs waves only.
 4. `waveview_066_8Hz_f1750.png`: bilateral back→front 8 Hz front, trial 66.
 5. `waveview_066_40Hz_f300.png` and `waves_EMXJ21_0321-066.png`: the 40 Hz cluster around 1.5 s.
-6. `results/mcherry/check_mcherry_EMXJ19_0321-022.png`: mCherry raw units, heartbeat peak, misaligned footprint.
+6. `results/mcherry/check_mcherry_EMXJ19_0321-022.png` (raw units, heartbeat peak) and `..._footprint.png` (mCherry NaN rectangle vs JEDI mask).
 
 Live demo: `python wave_view.py --trial 66 --band 8` (use "Next wave >", switch to 40 Hz, use "Waves: LARGE").
 
@@ -132,7 +141,7 @@ Live demo: `python wave_view.py --trial 66 --band 8` (use "Next wave >", switch 
 1. **Pixel size:** 0.1 or 0.2 mm? All speeds scale with it (currently 0.2).
 2. **Which image side is anterior?** The mask's midline is horizontal, so A–P runs left–right. Currently anterior = image-left, which labels the big 8 Hz waves as back→front.
 3. **dF/F pipeline:** which F0 is used for `datBRLSreg` (trial mean, baseline period, percentile)? Is it in %? Values reach about ±9.
-4. **mCherry:** is `imAdetrended` meant to be raw? It looks like raw counts. Why does it cover only a 36×41 sub-rectangle, and how is it registered to JEDI? Is there a registered mCherry dF/F?
+4. **mCherry:** is `imAdetrended` meant to be raw counts? Why is it NaN outside rows 14–49 / cols 0–40? Is F/F0 − 1 (F0 = trial mean) the right normalisation, or is there an mCherry dF/F?
 5. **Masks:** is there a 0321 mask for EMXJ21? (The 0406 mask is used.) Can `EMXJ19_20220608_true_mask.png` be used for the EMXJ19 0321 session? (An auto mask is used now.)
 6. **Are these the right wave parameters?** Should long 8 Hz episodes be split when their direction rotates? Is a minimum size of 2 squares right, or should the minimum be 4 squares? Is 6×6 px the right local scale?
 7. **Outcome labels and behaviour metadata** for each trial (stimulus, response, running, etc.), to relate wave counts and directions to behaviour.

@@ -57,8 +57,8 @@ def has_channel(path, channel):
 
 
 def load_channel(path, channel="JEDI"):
-    """(Y, X, T). JEDI is sign-flipped to -dF/F; mCherry is left as stored
-    (NOTE: imAdetrended looks like raw camera units, not dF/F; see check_mcherry.py)."""
+    """(Y, X, T), NaN -> 0. JEDI is sign-flipped to -dF/F. For mCherry analysis
+    use load_mcherry_dff instead (keeps NaN, converts raw units to F/F0 - 1)."""
     import h5py
     key = CHANNELS[channel]
     with h5py.File(path, "r") as f:
@@ -69,6 +69,25 @@ def load_channel(path, channel="JEDI"):
     if channel == "JEDI":
         data = -data
     return np.nan_to_num(data)
+
+
+def load_mcherry_dff(path):
+    """mCherry ('imAdetrended', raw camera units) as dF/F = F / F0 - 1, with
+    F0 = each pixel's mean over its VALID (finite) frames. Pixels are valid
+    only if every frame is finite and F0 > 0; invalid pixels stay NaN (they
+    are never turned into zeros here -- callers must restrict the analysis
+    to valid pixels). Returns (dff (Y, X, T), valid (Y, X)) or (None, None)."""
+    import h5py
+    with h5py.File(path, "r") as f:
+        if CHANNELS["mCherry"] not in f:
+            return None, None
+        raw = np.transpose(f[CHANNELS["mCherry"]][:], (1, 2, 0)).astype(float)
+    with np.errstate(invalid="ignore", divide="ignore"):
+        f0 = np.nanmean(raw, axis=2)
+        dff = raw / f0[:, :, None] - 1
+    valid = np.isfinite(raw).all(axis=2) & np.isfinite(f0) & (f0 > 0)
+    dff[~valid] = np.nan
+    return dff, valid
 
 
 def trial_number(path):
