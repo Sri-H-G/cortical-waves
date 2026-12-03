@@ -275,10 +275,10 @@ def shuffle_pixels(data, mask, seed=0):
 
 
 # ---------------------------------------------------------------- real masks
-def _variance_mask(data, keep_fraction=0.56):
-    """Rough mask from where the data varies. Used only to find the
-    orientation of the true mask."""
-    s = np.nan_to_num(data).std(axis=2)
+def _variance_mask_from_std(s, keep_fraction=0.56):
+    """Rough mask from a per-pixel std map: largest blob of the most variable
+    pixels, holes filled."""
+    s = np.nan_to_num(s)
     m = s > np.percentile(s, 100 * (1 - keep_fraction))
     m = ndimage.binary_fill_holes(m)
     lab, n = ndimage.label(m)
@@ -288,12 +288,32 @@ def _variance_mask(data, keep_fraction=0.56):
     return m
 
 
-def load_true_mask(png_path, data=None, verbose=True):
+def _variance_mask(data, keep_fraction=0.56):
+    """Rough mask from where the data varies. Used only to find the
+    orientation of the true mask."""
+    return _variance_mask_from_std(np.nan_to_num(data).std(axis=2), keep_fraction)
+
+
+def load_true_mask(png_path, data=None, verbose=True, orient=None):
     """Load Dieter's cortex mask (417x417 PNG, white = valid cortex) and
-    shrink it to 50x50. If data (Y, X, T) is given, try all 8 rotations and
-    flips and keep the one that best overlaps the data's variance map."""
+    shrink it to 50x50.
+    orient: fixed orientation, e.g. "rotated 90 deg" or "flipped, rotated
+        270 deg" (flipud first if flipped, then np.rot90 by deg/90). Use this:
+        for a left/right-symmetric mask the automatic guess below can tie
+        between two mirror images and flip from trial to trial.
+    orient=None and data (Y, X, T) given: try all 8 rotations and flips and
+        keep the one that best overlaps the data's variance map."""
     img = Image.open(png_path).convert("L")
     m = np.array(img.resize((50, 50), Image.BILINEAR)) > 127
+    if orient is not None:
+        from wave_core import orient_mask
+        m = orient_mask(m, orient)
+        if data is not None and verbose:
+            ref = _variance_mask(data)
+            iou = (m & ref).sum() / max(1, (m | ref).sum())
+            print(f"true mask: {int(m.sum())} pixels, orientation: {orient} (fixed), "
+                  f"overlap with data variance map (IoU) = {iou:.2f}")
+        return m
     if data is None:
         return m
 

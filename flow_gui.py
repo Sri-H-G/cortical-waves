@@ -241,7 +241,9 @@ def draw_frame(fr):
     yy, xx = _artists["qyx"]
     u = R["u"][yy, xx, fr]
     v = R["v"][yy, xx, fr]
-    _artists["quiv"].set_UVC(u, -v)        # screen y is flipped vs image rows
+    # angles="xy" on an image axis: +v (down the rows) already points DOWN the
+    # screen, so no sign flip (same fix as flow_simple.py)
+    _artists["quiv"].set_UVC(u, v)
     tl = R["tl"]
     _artists["movtitle"].set_text(
         f"t = {fr / F.FS:.3f} s   speed {tl['speed_mm_s'][fr]:.1f} mm/s   "

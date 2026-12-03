@@ -15,6 +15,17 @@ TOP ROW (all three show the SAME frame):
   White line = peak of the cycle (Hilbert phase = 0), i.e. the wavefront.
   The colours are the SIGNAL, not the phase.
 
+CONTROLS added 3 Dec:
+  Width A / Width B   = full band width in Hz (defaults 4 and 10), then Recompute
+  Colour scale        = SHARED (default): all three panels use the raw signal's
+                        colour limits, so a band shows its TRUE size relative to
+                        the total activity (a weak 40 Hz band looks weak).
+                        OWN: each panel stretched to its own 99th percentile.
+  Speed               = frames advanced per Play tick (1 = slow motion, 2, 4)
+  Mask                = ONE mask per dataset, built once from the JEDI channel
+                        and reused for every trial and for mCherry. PNG masks
+                        use the fixed orientation MASK_ORIENT (wave_core.py).
+
 ARROWS on the band panels:
   big arrow per hemisphere  = PGD direction for that half of the cortex
                               (lime = above the shuffled control's 95th pct,
@@ -37,7 +48,6 @@ Run:
                                                   build a rough one from the data)
   python wave_compare.py --demo                  (synthetic test, no data needed)
 """
-import glob
 import os
 import re
 import sys
@@ -50,41 +60,34 @@ import matplotlib.pyplot as plt
 from matplotlib.widgets import Slider, Button
 from scipy import ndimage
 from scipy.ndimage import uniform_filter1d
-from scipy.signal import butter, filtfilt, hilbert
+from scipy.signal import hilbert
 
-from detection import erode_mask, load_true_mask, shuffle_pixels, _variance_mask
+from detection import erode_mask, shuffle_pixels
+from wave_core import (FS, EDGE_S, EMXJ21_MASK, CHANNELS, MASK_ORIENT,
+                       load_channel, trial_window, session_mask, preprocess,
+                       band_edges, bandpass, highpass, gradients, region_pgd,
+                       split_hemispheres, list_files)
 
 # ----------------------------------------------------------------- settings
 # The "Dataset" button cycles through these. (name, folder, mask)
 # mask = path to a mask PNG, or "auto" = rough mask built from the data.
 # Folders that don't exist or have no .mat files are skipped.
-EMXJ21_MASK = "data/masks/EMXJ21_20220406_true_mask.png"   # 0406 mask; ask Dieter for 0321's
+# Shared settings (FS, PIXEL_MM, smoothing, MASK_ORIENT, Dieter's windows)
+# live in wave_core.py.
 DATASETS = [
     ("EMXJ21 0321 (Dieter's 8 Hz trials)", "data/EMXJ21_0321", EMXJ21_MASK),
     ("EMXJ21 0406", "data/EMXJ21_0406", EMXJ21_MASK),
     ("EMXJ19 0321", "data/EMXJ19_0321_2022", "auto"),
 ]
-FS = 200
-PIXEL_MM = 0.2              # UNCONFIRMED (0.1 or 0.2)
-SMOOTH_SIGMA = 1.0          # same light spatial smoothing as the other scripts
-BAND_A_HZ = 8
-BAND_B_HZ = 40
-BANDWIDTH = "fixed"         # "fixed" = centre +/- 2 Hz (as before)
-                            # "proportional" = centre +/- 25% (wider at high Hz)
+BAND_A_HZ, WIDTH_A_HZ = 8, 4     # centre and FULL width (Hz)
+BAND_B_HZ, WIDTH_B_HZ = 40, 10
 FRAC_WINDOW_S = 0.5         # window for "% of activity in band"
-EDGE_S = 0.25               # ignore filter edge effects when computing thresholds
-MIDLINE = "auto"            # "auto" (mirror symmetry of the mask), "vertical" or "horizontal"
 HEMI_MIN_PGD = 0.25         # draw a hemisphere arrow above this PGD
 LOCAL_MIN_PGD = 0.5         # draw a local arrow above this local agreement
 GRID_CHOICES = [0, 4, 6, 8]  # local-arrow grid size in pixels (0 = off)
-PLAY_STEP, PLAY_MS = 2, 60
+PLAY_STEPS = [1, 2, 4]      # frames per Play tick (1 = slow motion)
+PLAY_MS = 60
 
-# Dieter's 4 Nov email: (session, trial) -> (first frame, last frame)
-TRIAL_WINDOWS = {("EMXJ21_0321", 59): (1143, 1454),
-                 ("EMXJ21_0321", 90): (830, 1133)}
-FRAMES_ARE_MATLAB = True    # Dieter's frame numbers start at 1 -> subtract 1
-
-CHANNELS = {"JEDI": "datBRLSreg", "mCherry": "imAdetrended"}
 DEMO = "--demo" in sys.argv
 args = [a for a in sys.argv[1:] if not a.startswith("--")]
 if len(args) >= 1:              # a folder given on the command line goes first
@@ -92,22 +95,7 @@ if len(args) >= 1:              # a folder given on the command line goes first
                         args[1] if len(args) >= 2 else "auto"))
 
 
-# ----------------------------------------------------------------- loading
-def load_channel(path, channel):
-    """(Y, X, T). JEDI is sign-flipped to -dF/F like the other scripts;
-    mCherry is left as stored (it is not a voltage signal)."""
-    import h5py
-    key = CHANNELS[channel]
-    with h5py.File(path, "r") as f:
-        if key not in f:
-            raise KeyError(f"'{key}' is not in this file (has: {', '.join(f.keys())})")
-        raw = f[key][:]
-    data = np.transpose(raw, (1, 2, 0)).astype(float)
-    if channel == "JEDI":
-        data = -data
-    return np.nan_to_num(data)
-
-
+# ----------------------------------------------------------------- demo
 def make_demo():
     """Synthetic test: an 8 Hz wave that runs in OPPOSITE directions in the two
     halves (mirror image), plus a 40 Hz wave in one direction. A single global
@@ -124,86 +112,9 @@ def make_demo():
     return d, mask
 
 
-def trial_window(path, n_frames):
-    name = os.path.basename(path)
-    m = re.search(r"(\d+)\.mat$", name)
-    if not m:
-        return None
-    trial = int(m.group(1))
-    for (sess, tr), (a, b) in TRIAL_WINDOWS.items():
-        if sess in os.path.basename(path) and tr == trial:
-            off = 1 if FRAMES_ARE_MATLAB else 0
-            return max(0, a - off), min(n_frames - 1, b - off)
-    return None
-
-
 # ----------------------------------------------------------------- analysis
-def preprocess(data, mask, remove_shared):
-    d = data - data[mask].mean(axis=0)[None, None, :] if remove_shared else data
-    if SMOOTH_SIGMA > 0:
-        w = ndimage.gaussian_filter(mask.astype(float), SMOOTH_SIGMA)
-        num = ndimage.gaussian_filter(d * mask[:, :, None],
-                                      sigma=(SMOOTH_SIGMA, SMOOTH_SIGMA, 0))
-        d = num / np.maximum(w, 1e-6)[:, :, None]
-    return d * mask[:, :, None]
-
-
-def band_edges(hz):
-    half = 2.0 if BANDWIDTH == "fixed" else max(1.0, 0.25 * hz)
-    return max(0.5, hz - half), min(FS / 2 - 1, hz + half)
-
-
-def bandpass(data, lo, hi, order=3):
-    b, a = butter(order, [lo / (FS / 2), hi / (FS / 2)], btype="band")
-    return filtfilt(b, a, data, axis=2)
-
-
-def highpass(data, hz=0.5, order=3):
-    b, a = butter(order, hz / (FS / 2), btype="high")
-    return filtfilt(b, a, data, axis=2)
-
-
-def gradients(phase):
-    """Phase differences between neighbours, wrapped to (-pi, pi]. (Y-1, X-1, T)."""
-    gx = np.angle(np.exp(1j * (phase[:, 1:, :] - phase[:, :-1, :])))[:-1]
-    gy = np.angle(np.exp(1j * (phase[1:, :, :] - phase[:-1, :, :])))[:, :-1]
-    return gx / PIXEL_MM, gy / PIXEL_MM
-
-
-def region_pgd(gx, gy, region):
-    """PGD and direction over time for the pixels in `region` (Y-1, X-1 bool).
-    Same definition as detection.phase_gradient_detect, vectorised."""
-    vx, vy = gx[region], gy[region]                 # (N, T)
-    mx, my = vx.mean(0), vy.mean(0)
-    mag = np.hypot(vx, vy).mean(0)
-    pgd = np.hypot(mx, my) / np.maximum(mag, 1e-9)
-    direction = np.degrees(np.arctan2(-my, -mx)) % 360
-    return pgd, direction
-
-
-def split_hemispheres(mask):
-    """Find the mirror-symmetry axis of the mask (= midline) and split it.
-    Returns (half1, half2, description). Image halves, not anatomical L/R:
-    which side is which hemisphere depends on the image orientation."""
-    ys, xs = np.nonzero(mask)
-    best = None
-    for axis in (("vertical", "horizontal") if MIDLINE == "auto" else (MIDLINE,)):
-        c = xs.mean() if axis == "vertical" else ys.mean()
-        idx = np.arange(mask.shape[1 if axis == "vertical" else 0])
-        mirror_idx = np.clip(np.round(2 * c - idx).astype(int), 0, len(idx) - 1)
-        mirrored = mask[:, mirror_idx] if axis == "vertical" else mask[mirror_idx, :]
-        iou = (mask & mirrored).sum() / max(1, (mask | mirrored).sum())
-        if best is None or iou > best[0]:
-            best = (iou, axis, c)
-    iou, axis, c = best
-    yy, xx = np.mgrid[0:mask.shape[0], 0:mask.shape[1]]
-    pos = xx if axis == "vertical" else yy
-    names = ("image-left", "image-right") if axis == "vertical" else ("image-top", "image-bottom")
-    return (mask & (pos < c), mask & (pos > c), axis, c, names, iou)
-
-
-def analyse_band(data, data_sh, emask49, halves49, hz):
-    lo, hi = band_edges(hz)
+def analyse_band(data, data_sh, emask49, halves49, hz, width):
+    lo, hi = band_edges(hz, width)
     bp = bandpass(data, lo, hi)
     phase = np.angle(hilbert(bp, axis=2)).astype(np.float32)
     gx, gy = gradients(phase)
@@ -212,7 +123,7 @@ def analyse_band(data, data_sh, emask49, halves49, hz):
     n = data.shape[2]
     keep = np.zeros(n, bool)
     keep[int(EDGE_S * FS):n - int(EDGE_S * FS)] = True
-    out = dict(hz=hz, lo=lo, hi=hi, bp=bp, phase=phase, gx=gx, gy=gy, pgd={}, dir={}, thr={})
+    out = dict(hz=hz, width=width, lo=lo, hi=hi, bp=bp, phase=phase, gx=gx, gy=gy, pgd={}, dir={}, thr={})
     for name, reg in [("whole", emask49)] + list(zip(("h1", "h2"), halves49)):
         out["pgd"][name], out["dir"][name] = region_pgd(gx, gy, reg)
         p_s, _ = region_pgd(gx_s, gy_s, reg)
@@ -228,10 +139,6 @@ def band_fraction(bp, full, emask):
 
 
 # ----------------------------------------------------------------- state
-def list_files(folder):
-    return sorted(glob.glob(os.path.join(folder, "**", "*.mat"), recursive=True))
-
-
 if DEMO:
     datasets = [("DEMO", None, None, ["DEMO (synthetic): 8 Hz mirror waves + 40 Hz burst"])]
 else:
@@ -255,7 +162,9 @@ def first_trial(fl):
 
 
 S = dict(ds=0, file_idx=first_trial(datasets[0][3]), channel="JEDI", nog=True, shuffled=False, grid_i=2,
-         res=None, playing=False, busy=False, drawing=False, overlays=[])
+         res=None, playing=False, busy=False, drawing=False, overlays=[],
+         masks={},            # dataset index -> its ONE mask (built from JEDI, reused)
+         cscale="SHARED", speed_i=1)
 
 # ----------------------------------------------------------------- layout
 fig = plt.figure(figsize=(16, 9.5))
@@ -277,21 +186,27 @@ cursor = [a.axvline(0, color="k", lw=1) for a in (ax_frac, ax_pA, ax_pB)]
 bx = 0.015
 b_prev = Button(fig.add_axes([bx, 0.92, 0.065, 0.04]), "< Trial")
 b_next = Button(fig.add_axes([bx + 0.075, 0.92, 0.065, 0.04]), "Trial >")
-sl_A = Slider(fig.add_axes([bx + 0.035, 0.87, 0.10, 0.025]), "Band A", 2, 70,
+sl_A = Slider(fig.add_axes([bx + 0.035, 0.885, 0.10, 0.02]), "Band A", 2, 70,
               valinit=BAND_A_HZ, valstep=1)
-sl_B = Slider(fig.add_axes([bx + 0.035, 0.83, 0.10, 0.025]), "Band B", 2, 70,
+sl_wA = Slider(fig.add_axes([bx + 0.035, 0.860, 0.10, 0.02]), "Width A", 1, 20,
+               valinit=WIDTH_A_HZ, valstep=1)
+sl_B = Slider(fig.add_axes([bx + 0.035, 0.830, 0.10, 0.02]), "Band B", 2, 70,
               valinit=BAND_B_HZ, valstep=1)
-b_comp = Button(fig.add_axes([bx, 0.77, 0.14, 0.04]), "Recompute")
-b_play = Button(fig.add_axes([bx, 0.72, 0.14, 0.04]), "Play")
-b_win = Button(fig.add_axes([bx, 0.67, 0.14, 0.04]), "8hz Burst")
+sl_wB = Slider(fig.add_axes([bx + 0.035, 0.805, 0.10, 0.02]), "Width B", 1, 20,
+               valinit=WIDTH_B_HZ, valstep=1)
+b_comp = Button(fig.add_axes([bx, 0.755, 0.14, 0.04]), "Recompute")
+b_play = Button(fig.add_axes([bx, 0.71, 0.065, 0.04]), "Play")
+b_speed = Button(fig.add_axes([bx + 0.075, 0.71, 0.065, 0.04]), "")
+b_win = Button(fig.add_axes([bx, 0.665, 0.14, 0.04]), "8hz Burst")
 b_grid = Button(fig.add_axes([bx, 0.62, 0.14, 0.04]), "")
-b_shared = Button(fig.add_axes([bx, 0.57, 0.14, 0.04]), "")
-b_shuf = Button(fig.add_axes([bx, 0.52, 0.14, 0.04]), "")
-b_chan = Button(fig.add_axes([bx, 0.47, 0.14, 0.04]), "")
-b_save = Button(fig.add_axes([bx, 0.42, 0.14, 0.04]), "Save PNG")
-b_ds = Button(fig.add_axes([bx, 0.37, 0.14, 0.04]), "")
-ax_stat = fig.add_axes([bx, 0.02, 0.16, 0.33]); ax_stat.axis("off")
-stat = ax_stat.text(0, 1, "", va="top", fontsize=7.8, family="monospace")
+b_cscale = Button(fig.add_axes([bx, 0.575, 0.14, 0.04]), "")
+b_shared = Button(fig.add_axes([bx, 0.53, 0.14, 0.04]), "")
+b_shuf = Button(fig.add_axes([bx, 0.485, 0.14, 0.04]), "")
+b_chan = Button(fig.add_axes([bx, 0.44, 0.14, 0.04]), "")
+b_save = Button(fig.add_axes([bx, 0.395, 0.14, 0.04]), "Save PNG")
+b_ds = Button(fig.add_axes([bx, 0.35, 0.14, 0.04]), "")
+ax_stat = fig.add_axes([bx, 0.01, 0.16, 0.33]); ax_stat.axis("off")
+stat = ax_stat.text(0, 1, "", va="top", fontsize=7.3, family="monospace")
 fr_sl = Slider(fig.add_axes([0.20, 0.015, 0.74, 0.02]), "Frame", 0, 2047, valinit=0, valstep=1)
 
 
@@ -303,6 +218,8 @@ def label_buttons():
     b_shared.label.set_text(f"Shared signal: {'REMOVED' if S['nog'] else 'KEPT'}")
     b_shuf.label.set_text(f"Data: {'SHUFFLED (control)' if S['shuffled'] else 'REAL'}")
     b_chan.label.set_text(f"Channel: {S['channel']}")
+    b_cscale.label.set_text(f"Colour scale: {S['cscale']}")
+    b_speed.label.set_text(f"Speed: {PLAY_STEPS[S['speed_i']]} fr")
 
 
 # ----------------------------------------------------------------- compute
@@ -321,11 +238,10 @@ def compute(_=None):
             raw, mask = make_demo()
         else:
             raw = load_channel(path, S["channel"])
-            if mask_png == "auto":      # no mask for this animal: use where the data varies
-                mask = _variance_mask(raw)
-                print(f"auto mask from data: {int(mask.sum())} pixels (rough; ask Dieter for the real one)")
-            else:
-                mask = load_true_mask(mask_png, raw, verbose=True)
+            # ONE mask per dataset, from JEDI, reused for all trials and mCherry
+            if S["ds"] not in S["masks"]:
+                S["masks"][S["ds"]] = session_mask(files, mask_png, verbose=True)
+            mask = S["masks"][S["ds"]]
         emask = erode_mask(mask, 2)
         emask49 = emask[:-1, :-1]
         h1, h2, axis, mid, names, sym = split_hemispheres(emask)
@@ -337,8 +253,8 @@ def compute(_=None):
         control = shuf          # threshold always comes from the shuffled data
 
         full = highpass(main)
-        A = analyse_band(main, control, emask49, halves49, int(sl_A.val))
-        B = analyse_band(main, control, emask49, halves49, int(sl_B.val))
+        A = analyse_band(main, control, emask49, halves49, int(sl_A.val), float(sl_wA.val))
+        B = analyse_band(main, control, emask49, halves49, int(sl_B.val), float(sl_wB.val))
         for band in (A, B):
             band["frac_t"], band["frac_all"] = band_fraction(band["bp"], full, emask)
         n = main.shape[2]
@@ -370,13 +286,17 @@ def setup_static():
     sources = [(R["full"], f"{unit}, full band"),
                (A["bp"], f"{unit}, {A['lo']:.0f}-{A['hi']:.0f} Hz"),
                (B["bp"], f"{unit}, {B['lo']:.0f}-{B['hi']:.0f} Hz")]
+    # SHARED: every panel uses the raw (full-band) limits, so a band's amplitude
+    # shows its true size relative to the total signal. OWN: each panel its own.
+    shared_lim = float(np.percentile(np.abs(R["full"][emask]), 99)) or 1.0
     for a, im, cb, (arr, lab) in zip(axes_img, ims, cbars, sources):
-        lim = float(np.percentile(np.abs(arr[emask]), 99)) or 1.0
+        own_lim = float(np.percentile(np.abs(arr[emask]), 99)) or 1.0
+        lim = shared_lim if S["cscale"] == "SHARED" else own_lim
         im.set_clim(-lim, lim)
-        cb.set_label(lab, fontsize=8)
+        cb.set_label(f"{lab} ({S['cscale'].lower()} scale)", fontsize=8)
     axes_img[0].set_title("Raw signal (0.5 Hz high-pass only)", fontsize=10)
-    axes_img[1].set_title(f"Band A: {A['hz']} Hz", fontsize=10)
-    axes_img[2].set_title(f"Band B: {B['hz']} Hz", fontsize=10)
+    axes_img[1].set_title(f"Band A: {A['hz']} Hz ({A['lo']:g}-{A['hi']:g} Hz)", fontsize=10)
+    axes_img[2].set_title(f"Band B: {B['hz']} Hz ({B['lo']:g}-{B['hi']:g} Hz)", fontsize=10)
 
     t = np.arange(R["n"]) / FS
     for a in (ax_frac, ax_pA, ax_pB):
@@ -505,7 +425,7 @@ def draw(frame):
                 lines.append(f" {nm[6:]:>6} PGD {p:.2f}{flag} {int(round(d)) % 360:4d} deg")
         lines += ["", "colours: red = above, blue = below",
                   "  each pixel's average (scale fixed",
-                  "  for the whole trial)",
+                  f"  for the whole trial, {S['cscale']})",
                   "* = above shuffled 95th pct",
                   "deg: 0 = right, 90 = down",
                   "(image directions)"]
@@ -555,6 +475,20 @@ def go_window(_):
         draw(f)
 
 
+def cycle_speed(_):
+    S["speed_i"] = (S["speed_i"] + 1) % len(PLAY_STEPS)
+    label_buttons()
+    fig.canvas.draw_idle()
+
+
+def toggle_cscale(_):
+    S["cscale"] = "OWN" if S["cscale"] == "SHARED" else "SHARED"
+    label_buttons()
+    if S["res"] is not None:
+        setup_static()
+        draw(int(fr_sl.val))
+
+
 def on_play(_):
     S["playing"] = not S["playing"]
     b_play.label.set_text("Pause" if S["playing"] else "Play")
@@ -563,7 +497,7 @@ def on_play(_):
 def tick():
     if not S["playing"] or S["res"] is None or S["busy"] or S["drawing"]:
         return
-    nxt = int(fr_sl.val) + PLAY_STEP
+    nxt = int(fr_sl.val) + PLAY_STEPS[S["speed_i"]]
     win = S["res"]["win"]
     if win and win[0] <= fr_sl.val <= win[1] and nxt > win[1]:
         nxt = win[0]                      # loop inside Dieter's window
@@ -578,7 +512,7 @@ def save_png(_=None, path=None):
     if R is None:
         return
     path = path or (f"compare_{os.path.splitext(os.path.basename(R['path']))[0][:25]}"
-                    f"_f{int(fr_sl.val)}_{R['A']['hz']}Hz_{R['B']['hz']}Hz.png")
+                    f"_f{int(fr_sl.val)}_{R['A']['hz']}Hz_{R['B']['hz']}Hz_{S['cscale']}.png")
     path = re.sub(r"[^\w.\-]", "_", path)
     fig.savefig(path, dpi=120)
     print("saved", path)
@@ -597,6 +531,8 @@ b_shared.on_clicked(toggle("nog"))
 b_shuf.on_clicked(toggle("shuffled"))
 b_chan.on_clicked(toggle("channel", list(CHANNELS)))
 b_save.on_clicked(save_png)
+b_speed.on_clicked(cycle_speed)
+b_cscale.on_clicked(toggle_cscale)
 
 timer = fig.canvas.new_timer(interval=PLAY_MS)
 timer.add_callback(tick)

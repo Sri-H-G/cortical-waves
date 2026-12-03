@@ -16,10 +16,15 @@ Panels (right side, same time axis):
      A sharp mCherry peak = heartbeat; its frequency is printed.
 
 Run:
-  python plot_traces.py data/EMXJ19_0321_2022/EMXJ19_0321-001.mat
-  python plot_traces.py <file.mat> 6 10          (choose the band)
+  python plot_traces.py                          (first .mat in data/EMXJ19_0321_2022)
+  python plot_traces.py data/EMXJ19_0321_2022/EMXJ19_0321-010.mat
+  python plot_traces.py data/EMXJ19_0321_2022 --trial 10
+  python plot_traces.py <file.mat or folder> 6 10   (choose the band)
 """
+import argparse
+import glob
 import os
+import re
 import sys
 
 import numpy as np
@@ -29,6 +34,7 @@ from scipy.signal import butter, filtfilt, welch
 FS = 200
 ROI_HALF = 1                      # 1 -> 3x3 pixels
 JEDI_KEY, MCH_KEY = "datBRLSreg", "imAdetrended"
+DEFAULT_FOLDER = "data/EMXJ19_0321_2022"     # has both JEDI and mCherry
 
 
 def load(path, key):
@@ -50,12 +56,37 @@ def bandpass(x, lo, hi):
     return filtfilt(b, a, x, axis=-1)
 
 
+def resolve_path(target, trial=None):
+    """A .mat file is used as is. A folder -> the file whose trial number
+    (the digits before .mat) is `trial`, or the first .mat if no trial."""
+    if os.path.isfile(target):
+        return target
+    if not os.path.isdir(target):
+        raise SystemExit(f"not a file or folder: {target}")
+    files = sorted(glob.glob(os.path.join(target, "*.mat")))
+    if not files:
+        raise SystemExit(f"no .mat files in {target}")
+    if trial is None:
+        return files[0]
+    for f in files:
+        m = re.search(r"(\d+)\.mat$", f)
+        if m and int(m.group(1)) == trial:
+            return f
+    nums = [re.search(r"(\d+)\.mat$", f).group(1) for f in files if re.search(r"(\d+)\.mat$", f)]
+    raise SystemExit(f"trial {trial} not in {target} (trials: {', '.join(nums)})")
+
+
 def main():
-    args = [a for a in sys.argv[1:] if not a.startswith("--")]
-    if not args:
-        raise SystemExit("usage: python plot_traces.py <trial.mat> [lo_hz hi_hz]")
-    path = args[0]
-    lo, hi = (float(args[1]), float(args[2])) if len(args) >= 3 else (6.0, 10.0)
+    ap = argparse.ArgumentParser(description="JEDI vs mCherry traces and spectra")
+    ap.add_argument("target", nargs="?", default=DEFAULT_FOLDER,
+                    help=".mat file or folder (default: first file in %(default)s)")
+    ap.add_argument("band", nargs="*", type=float, help="lo_hz hi_hz (default 6 10)")
+    ap.add_argument("--trial", type=int, help="trial number when target is a folder")
+    ap.add_argument("--save", action="store_true", help="save traces_test.png and exit")
+    a = ap.parse_intermixed_args()
+    path = resolve_path(a.target, a.trial)
+    lo, hi = (a.band[0], a.band[1]) if len(a.band) >= 2 else (6.0, 10.0)
+    print("file:", path)
 
     jedi, _ = load(path, JEDI_KEY)
     if jedi is None:
