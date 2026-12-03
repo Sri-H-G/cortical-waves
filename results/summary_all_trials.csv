@@ -1,0 +1,10 @@
+band_hz,animal,n_trials,pct_trials_with_wave,waves_per_trial_mean,waves_per_trial_min,waves_per_trial_max,total_waves,wave_kind
+8,EMXJ21,9,100.0,15.67,12,19,141,large (>= 4 squares)
+8,EMXJ19,5,100.0,18.0,15,21,90,large (>= 4 squares)
+8,ALL,14,100.0,16.5,12,21,231,large (>= 4 squares)
+15,EMXJ21,9,100.0,20.78,16,29,187,large (>= 4 squares)
+15,EMXJ19,5,100.0,18.8,11,22,94,large (>= 4 squares)
+15,ALL,14,100.0,20.07,11,29,281,large (>= 4 squares)
+40,EMXJ21,9,100.0,7.11,4,15,64,large (>= 4 squares)
+40,EMXJ19,5,100.0,6.0,4,10,30,large (>= 4 squares)
+40,ALL,14,100.0,6.71,4,15,94,large (>= 4 squares)

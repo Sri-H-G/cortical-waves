@@ -137,3 +137,24 @@ Live demo: `python wave_view.py --trial 66 --band 8` (use "Next wave >", switch 
 6. **Are these the right wave parameters?** Should long 8 Hz episodes be split when their direction rotates? Is a minimum size of 2 squares right, or should the minimum be 4 squares? Is 6×6 px the right local scale?
 7. **Outcome labels and behaviour metadata** for each trial (stimulus, response, running, etc.), to relate wave counts and directions to behaviour.
 8. Is the 40 Hz at the image-left mask edge (trial 66, ~1.5 s) plausible as frontal gamma?
+
+## 7. All downloaded trials
+
+14 trials: EMXJ21_0321 (9: 059 065 066 068 071 073 090 097 099) and EMXJ19_0321 (5: 002 010 013 015 022), same settings as above. Counts below are **large waves only (≥ 4 squares)**. Made by `python summarize_all.py`.
+
+- **40 Hz large waves in 14 of 14 trials** (9/9 EMXJ21, 5/5 EMXJ19). That is 94 waves, 4–15 per trial, 18 of them bilateral. Trial 066 has the most (15), so the gamma around 1.5 s there is the strongest case but not unique.
+- 91 of 94 gamma waves touch the mask edge, but 57 % of all valid squares are on the edge ring, and gamma waves have 61 % of their cells there, about chance. The edge flag does not single them out as an edge artefact.
+- **Embedded gamma:** 65 of 94 large 40 Hz waves share squares, at the same time, with a large 8 Hz wave, in all 14 trials (066: 13). Chance, from 40 Hz labels shifted in time 200×, is 48.6 (95th pct 58), so **p = 0.005, above chance**. This is a count only, not phase coupling.
+- **8 Hz:** every trial has a large wave. The biggest wave per trial is **bilateral in 14 of 14** trials, median 63 % of cortex, and moves back→front (≈180°) in 10 of 14. Across all 231 large 8 Hz waves: back→front 72, front→back 47, other 112 (anterior = image-left, unconfirmed).
+- The pooled 40 Hz directions cluster on the diagonals (45/135/225/315°). This may be a bias of the pixel grid at high speed (small phase steps) rather than biology; check before interpreting.
+
+| band | animal | trials | % trials with ≥ 1 | large waves / trial: mean (min–max) |
+|---|---|---|---|---|
+| 8 Hz | EMXJ21 | 9 | 100 | 15.7 (12–19) |
+| 8 Hz | EMXJ19 | 5 | 100 | 18.0 (15–21) |
+| 15 Hz | EMXJ21 | 9 | 100 | 20.8 (16–29) |
+| 15 Hz | EMXJ19 | 5 | 100 | 18.8 (11–22) |
+| 40 Hz | EMXJ21 | 9 | 100 | 7.1 (4–15) |
+| 40 Hz | EMXJ19 | 5 | 100 | 6.0 (4–10) |
+
+Figure: `results/summary_all_trials.png` (large waves per trial for each band + pooled 8 Hz and 40 Hz direction roses). Tables: `results/summary_all_trials.csv`, `results/gamma_episodes_40Hz.csv` (every large 40 Hz wave: times, area, hemisphere, bilateral, edge, embedded), `results/biggest_8Hz_per_trial.csv`.

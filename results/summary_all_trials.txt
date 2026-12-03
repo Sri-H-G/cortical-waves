@@ -1,0 +1,10 @@
+40 Hz large (>= 4 squares) waves in 14 of 14 trials (94 waves; 91 touch the mask edge, 18 bilateral).
+  EMXJ21: 9 of 9 trials
+  EMXJ19: 5 of 5 trials
+  edge baseline: 57% of valid squares are on the outer ring; 40 Hz waves have 61% of their cells there (= about chance, so the edge flag does not single them out)
+Embedded gamma: 65 of 94 large 40 Hz waves share squares with a large 8 Hz wave at the same time, in 14 trials: 002 (4), 010 (2), 013 (4), 015 (5), 022 (4), 059 (2), 065 (2), 066 (13), 068 (5), 071 (4), 073 (6), 090 (6), 097 (5), 099 (3)
+  chance (40 Hz labels shifted in time, 200x): mean 48.6, 95th pct 58; p = 0.005
+8 Hz large (>= 4 squares): back->front 72, front->back 47, other 112 (anterior = image-left, unconfirmed).
+8 Hz biggest wave per trial: median area 63%, bilateral in 14 of 14 trials, back->front in 10.
+  EMXJ21: back->front 53, front->back 30, other 58
+  EMXJ19: back->front 19, front->back 17, other 54
