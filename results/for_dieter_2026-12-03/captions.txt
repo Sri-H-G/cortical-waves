@@ -1,0 +1,18 @@
+Figures for Dieter, 3 Dec 2026 (JEDI -dF/F, EMXJ21_0321 unless noted)
+
+Notes for all figures:
+- Times are seconds from the start of the trial file.
+- Directions are image directions (0 deg = moving right, 90 deg = moving down).
+- "back->front" assumes anterior = image-left (UNCONFIRMED).
+- "Large" wave = covers at least 4 of the 6x6-pixel grid squares at some frame.
+- Timeline figures: one bar per detected wave (x = time, height = max % of cortex,
+  colour = direction, black edge = both hemispheres); orange = your window; rose = directions.
+
+01_trial059_8Hz_window_wave_timeline.png: Trial 59: your 8 Hz window (5.71-7.26 s) detected as one bilateral wave, 5.2-8.2 s, 55% of cortex, 193 deg, back->front, ~46 mm/s (direction turns during the episode; spread 80 deg).
+02_trial090_8Hz_window_wave_timeline.png: Trial 90: your 8 Hz window (4.14-5.66 s) detected as one bilateral wave, 3.0-6.9 s, 74% of cortex, 177 deg, back->front, ~61 mm/s.
+03_all14trials_wave_summary.png: All 14 downloaded trials (EMXJ21 9, EMXJ19 5): large waves per trial for 8, 15 and 40 Hz, and pooled 8 Hz / 40 Hz direction roses. Large 40 Hz waves in 14 of 14 trials; the biggest 8 Hz wave is bilateral in 14 of 14 trials and back->front in 10 of 14; 65 of 94 large 40 Hz waves overlap a large 8 Hz wave in space and time (chance ~49, p = 0.005).
+04_trial066_8Hz_bilateral_back-to-front.png: Trial 66 at 8.75 s: a bilateral 8 Hz wave (8.1-10.0 s, 64% of cortex, 186 deg, back->front) sweeping in both hemispheres at once; left = all band-passed activity, right = only the detected wave.
+05_trial066_40Hz_gamma_1.5s.png: Trial 66 at 1.50 s: 40 Hz activity, part of 5 large 40 Hz events between 1.16 and 1.85 s in both hemispheres (12-17% of cortex each), located at the image-left edge of the mask; left = all 35-45 Hz activity, right = only detected waves.
+06_trial065_wave_timeline.png: Trial 65: wave timeline for 8, 15 and 40 Hz (15, 20 and 4 large waves); biggest 8 Hz wave 5.3-6.5 s, 62% of cortex, bilateral, 273 deg (not along the front-back axis).
+07_trial066_wave_timeline.png: Trial 66: wave timeline for 8, 15 and 40 Hz; two large bilateral 8 Hz waves (4.6-6.3 s and 8.1-10.0 s), and the most large 40 Hz waves of any trial (15), clustered at 1.2-1.9 s and 5.5-6.4 s.
+08_meeting_notes_2026-12-03.md: Meeting notes: what was built, parameters, validation (synthetic + shuffled controls), results per trial and band, and open questions.
